@@ -1,0 +1,14 @@
+const fs=require('node:fs'),path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const story=process.argv[2];
+if(!story)throw Error('请提供故事脚本路径');
+const name=path.parse(story).name;
+if(!/^[\p{L}\p{N} _-]+$/u.test(name))throw Error('文件名请使用文字、数字、空格、连字符或下划线');
+const lib=file=>fs.readFileSync(path.join(root,'lib',file),'utf8');
+const film=['core','guofeng','objects','city',null,'timeline'].map(k=>k?lib(k+'.js'):fs.readFileSync(story,'utf8')).join('\n;\n');
+if(/<\/script/i.test(film))throw Error('脚本中不能含有结束标签');
+const html=lib('player.html').replaceAll('__NAME__',name).replace('/*__FILM__*/',()=>film);
+new Function(html.split('<script>')[1].split('</script>')[0]);
+const file=path.join(root,'animations',name+'.html');
+fs.writeFileSync(file,html,{flag:process.argv.includes('--replace')?'w':'wx'});
+console.log(file);

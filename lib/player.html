@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__NAME__</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080e17;color:#eee5d2;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+.app{max-width:1400px;margin:auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center;margin:3px 0 16px;gap:12px}
+.brand{font-family:serif;letter-spacing:4px;font-size:20px;color:#f2d197;font-weight:bold}
+.seal{display:inline-block;border:1px solid #ba5947;color:#e7826a;font-size:12px;padding:4px;letter-spacing:2px;margin-left:8px}
+.meta{color:#8393a8;font-size:11px;letter-spacing:1px}
+#stage{position:relative;aspect-ratio:16/9;overflow:hidden;background:#071323;border:1px solid #ad8a5055;border-radius:5px;cursor:pointer;box-shadow:0 12px 42px #0006}
+canvas{width:100%;height:100%;display:block}
+#stage:fullscreen{width:100vw;height:100vh;display:grid;place-items:center;background:black;border:0}
+#stage:fullscreen canvas{width:min(100vw,177.7778vh);height:auto;aspect-ratio:16/9}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+button,.file{font:inherit;font-size:12px;padding:10px 14px;background:#142030;border:1px solid #2a3b50;color:#cedbe7;border-radius:5px;cursor:pointer;white-space:nowrap}
+button:hover,.file:hover{border-color:#d3a85e;color:#f3d294}
+.primary{background:#e3bb77;color:#121d2b;font-weight:bold;border-color:#e3bb77}
+.primary:hover{color:#121d2b;background:#f1ce93}
+input[type=range]{flex:1;min-width:80px;accent-color:#dfb86e}
+#clock{font-size:12px;font-variant-numeric:tabular-nums;color:#adc0d2}
+#chapters{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:7px;margin-top:13px}
+#chapters button{background:#0e1928;color:#8da1ba;border-color:#1d3044;white-space:normal}
+#chapters button.active,.on{color:#ebc887!important;border-color:#ac874c!important;background:#332a20!important}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
+small{color:#8797ab;font-size:11px;line-height:1.8}
+.info{border-top:1px solid #253344;margin-top:15px;padding:12px 0;color:#8a9caf;line-height:1.9;font-size:12px}
+@media(max-width:600px){.app{padding:7px}.brand{font-size:15px;letter-spacing:2px}.meta{font-size:10px}.seal{font-size:10px}.controls{gap:5px}button,.file{padding:8px;font-size:11px}#chapters{gap:4px}#chapters button{font-size:10px;padding:8px 2px}.info{font-size:11px}}
+</style>
+</head>
+<body>
+<div class="app">
+
+<div id="stage"><canvas id="film" width="1920" height="1080"></canvas></div>
+<div class="controls">
+<button id="play" class="primary">▶ 播放</button>
+<button id="reset">↻</button>
+<input id="seek" type="range" min="0" max="1" step=".01" value="0">
+<span id="clock">00:00 / 00:00</span>
+<button id="sound">♫ 配乐</button>
+<button id="full">全屏</button>
+</div>
+<div id="chapters"></div>
+<div class="tools">
+<label class="file">选择本地音乐<input id="music" type="file" accept="audio/*" hidden></label>
+<button id="speed">1× 速度</button>
+<button id="save">保存 HTML</button>
+<small id="status">原创合成配乐 · 96 BPM</small>
+</div>
+<div class="info">点击画面播放或暂停，左右方向键快进或后退5秒。</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const canvas=$("film"),g=canvas.getContext("2d",{willReadFrequently:true});
+const W=1600,H=900,P=Math.PI;
+const G="#ffda8b",B="#87def1",R="#ff795f",F="#fff1d7",D="#a6bccd",K="#071322";
+const serif='"STSong","Songti SC","SimSun","Noto Serif SC",serif';
+const sans='"Microsoft YaHei","PingFang SC",sans-serif';
+let t=0,run=false,last=performance.now(),speed=1,musicOn=false,beat=-1;
+let ac,master,localURL="";
+const music=new Audio();music.loop=true;
+/*__FILM__*/
+function audioInit(){
+ if(ac){ac.resume();return}
+ let Context=window.AudioContext||window.webkitAudioContext;
+ if(!Context)return;
+ ac=new Context();master=ac.createGain();master.gain.value=.5;master.connect(ac.destination)
+}
+function tone(freq,duration,volume,type="sine",delay=0){
+ if(!ac||!master)return;
+ let o=ac.createOscillator(),a=ac.createGain(),n=ac.currentTime+delay;
+ o.type=type;o.frequency.value=freq;
+ a.gain.setValueAtTime(.0001,n);a.gain.exponentialRampToValueAtTime(volume,n+.015);
+ a.gain.exponentialRampToValueAtTime(.0001,n+duration);
+ o.connect(a);a.connect(master);o.start(n);o.stop(n+duration+.02)
+}
+function score(){
+ if(!musicOn||!run||localURL||!ac)return;
+ let b=Math.floor(t/.625);if(b===beat)return;beat=b;
+ let pattern=[0,2,4,7,9,7,4,2,0,4,7,9,12,9,7,4,2,4,7,4,2,0,-3,0,4,7,9,12,9,7,4,2];
+ let n=pattern[b%32],root=220;
+ let f=root*Math.pow(2,n/12);
+ if(b%8!==7){
+ tone(f,.94,.105);tone(f*2,.31,.026,"triangle");tone(f,.55,.018,"sine",.19)
+ }
+ if(b%4===0){tone(root/2,2.25,.1);tone(root*.75,1.95,.045)}
+ if(b%2===0)tone(74,.19,.095);
+ if(b%8===0)tone(880,1.5,.035)
+}
+function syncAudio(){
+ if(localURL&&isFinite(music.duration)&&music.duration>0){
+ music.currentTime=t%music.duration;music.playbackRate=speed
+ }
+ beat=-1
+}
+function soundState(){
+ $("sound").classList.toggle("on",musicOn);
+ $("sound").textContent=musicOn?"♫ 音乐开":"♫ 配乐";
+ if(master)master.gain.setTargetAtTime(musicOn&&run?.5:0,ac.currentTime,.04);
+ if(localURL&&musicOn&&run){syncAudio();music.play().catch(()=>{})}else music.pause()
+}
+function jump(v){t=Math.max(0,Math.min(duration,v));syncAudio();draw()}
+function toggle(){
+ if(!run&&t>=duration)jump(0);
+ run=!run;last=performance.now();
+ if(musicOn)audioInit();
+ $("play").textContent=run?"Ⅱ 暂停":"▶ 播放";soundState();draw()
+}
+$("play").onclick=toggle;$("stage").onclick=toggle;
+$("reset").onclick=()=>{jump(0);if(!run)toggle()};
+$("seek").oninput=e=>jump(+e.target.value);
+$("sound").onclick=()=>{musicOn=!musicOn;if(musicOn)audioInit();soundState()};
+$("speed").onclick=()=>{
+ speed=speed===1?1.25:speed===1.25?1.5:speed===1.5?2:speed===2?.75:1;
+ $("speed").textContent=speed+"× 速度";music.playbackRate=speed
+};
+$("music").onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ if(localURL)URL.revokeObjectURL(localURL);
+ localURL=URL.createObjectURL(f);music.src=localURL;
+ musicOn=true;$("status").textContent=f.name;
+ music.onloadedmetadata=()=>{syncAudio();soundState()}
+};
+$("full").onclick=()=>{
+ if(document.fullscreenElement)document.exitFullscreen();
+ else if($("stage").requestFullscreen)$("stage").requestFullscreen().catch(()=>{});
+ else if($("stage").webkitRequestFullscreen)$("stage").webkitRequestFullscreen()
+};
+$("save").onclick=()=>{
+ let doc=document.documentElement.cloneNode(true);
+ doc.querySelector("#chapters").innerHTML="";
+ doc.querySelector("#play").textContent="▶ 播放";
+ doc.querySelector("#speed").textContent="1× 速度";
+ doc.querySelector("#sound").textContent="♫ 配乐";
+ doc.querySelector("#sound").classList.remove("on");
+ doc.querySelector("#status").textContent="原创合成配乐 · 96 BPM";
+ let blob=new Blob(["<!DOCTYPE html>\n"+doc.outerHTML],{type:"text/html;charset=utf-8"});
+ let a=document.createElement("a"),url=URL.createObjectURL(blob);
+ a.href=url;a.download="__NAME__.html";
+ document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),2000)
+};
+document.addEventListener("keydown",e=>{
+ if(e.target.tagName==="INPUT"||e.target.tagName==="BUTTON")return;
+ if(e.code==="Space"){e.preventDefault();toggle()}
+ if(e.key==="ArrowRight")jump(t+5);
+ if(e.key==="ArrowLeft")jump(t-5)
+});
+function loop(now){
+ if(run){
+ t=Math.min(duration,t+(now-last)/1000*speed);
+ draw();score();
+ if(t>=duration){run=false;$("play").textContent="▶ 重播";soundState()}
+ }
+ last=now;requestAnimationFrame(loop)
+}
+draw();requestAnimationFrame(loop);
+window.videoDuration=duration; window.renderFrame=function(seconds){run=false;music.pause();t=Math.max(0,Math.min(duration,seconds));draw()};
+</script>
+</body>
+</html>

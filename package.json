@@ -1,0 +1,13 @@
+{
+    "name": "html-video-generator",
+    "version": "1.0.0",
+    "private": true,
+    "scripts": {
+        "preview": "node scripts/renderer.cjs --preview",
+        "render": "node scripts/renderer.cjs"
+    },
+    "dependencies": {
+        "playwright-core": "^1.50.0",
+        "@ffmpeg-installer/ffmpeg": "^1.1.0"
+    }
+}
