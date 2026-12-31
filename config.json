@@ -2,6 +2,8 @@
     "width": 1920,
     "height": 1080,
     "fps": 60,
+    "workers": 4,
+    "artworkSeed": 573241,
     "duration": 120,
     "previewSeconds": 10,
     "crf": 16,

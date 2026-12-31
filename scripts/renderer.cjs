@@ -5,12 +5,17 @@ const { pathToFileURL } = require("node:url");
 const { pipeline } = require("node:stream/promises");
 const { chromium } = require("playwright-core");
 
+const { orderedFrames } = require("./frame-source.cjs");
+const { transport } = require("./frame-transport.cjs");
+
 const root = path.resolve(__dirname, "..");
 const cfg = JSON.parse(fs.readFileSync(
     path.join(root, "config.json"), "utf8"
 ).replace(/^\uFEFF/, ""));
 
-const preview = process.argv.includes("--preview");
+const {values: {preview,workers:workerOverride}, positionals} = require("node:util").parseArgs({
+    allowPositionals:true, options:{preview:{type:"boolean"},workers:{type:"string"}}
+});
 const animations = path.join(root, "animations");
 const output = path.join(root, "output");
 const music = path.join(root, "music");
@@ -57,8 +62,17 @@ function findMusic(name) {
     return file ? path.join(music, file) : null;
 }
 
-async function render(browser, file) {
-    const name = path.parse(file).name;
+// Keep procedural textures identical across the independent rendering pages.
+function seedArtwork(seed) {
+    Math.random = () => {
+        seed = (seed + 0x6D2B79F5) >>> 0;
+        let x = Math.imul(seed ^ seed >>> 15, 1 | seed);
+        x ^= x + Math.imul(x ^ x >>> 7, 61 | x);
+        return ((x ^ x >>> 14) >>> 0) / 4294967296;
+    };
+}
+
+async function openPage(browser,file,pages,errors) {
     const page = await browser.newPage({
         viewport: {
             width: cfg.width,
@@ -67,51 +81,65 @@ async function render(browser, file) {
         deviceScaleFactor: 1
     });
 
-    try {
-        const errors = [];
+    pages.push(page);
+    if (cfg.artworkSeed != null) await page.addInitScript(seedArtwork, cfg.artworkSeed);
+    page.on("pageerror", e => errors.push(e.message));
 
-        page.on("pageerror", e => errors.push(e.message));
 
-        await page.goto(
-            pathToFileURL(path.join(animations, file)).href,
-            {waitUntil:"load"}
-        );
+    await page.goto(
+        pathToFileURL(path.join(animations, file)).href,
+        {waitUntil:"load"}
+    );
 
-        const info = await page.evaluate(async () => {
-            await document.fonts.ready;
+    return page.evaluate(async () => {
+        await document.fonts.ready;
+        await window.filmReady;
 
-            const canvas =
-                document.getElementById("film") ||
-                document.querySelector("canvas");
+        const canvas =
+            document.getElementById("film") ||
+            document.querySelector("canvas");
 
-            if (!canvas) {
-                throw Error("没有找到Canvas");
+        if (!canvas) {
+            throw Error("没有找到Canvas");
+        }
+
+        window.__canvas = canvas;
+
+        const seekable = typeof window.seekTo==="function" || typeof window.renderFrame==="function";
+        if (typeof window.seekTo === "function") {
+            window.renderFrame = t => window.seekTo(t);
+        } else if (typeof window.renderFrame !== "function") {
+            if (
+                typeof draw !== "function" ||
+                typeof t !== "number"
+            ) {
+                throw Error("HTML缺少renderFrame接口");
             }
 
-            window.__canvas = canvas;
-
-            if (typeof window.renderFrame !== "function") {
-                if (
-                    typeof draw !== "function" ||
-                    typeof t !== "number"
-                ) {
-                    throw Error("HTML缺少renderFrame接口");
-                }
-
-                window.renderFrame = seconds => {
-                    if (typeof run !== "undefined") run = false;
-                    if (typeof playing !== "undefined") playing = false;
-                    t = seconds;
-                    draw();
-                };
-            }
-
-            return {
-                width: canvas.width,
-                height: canvas.height,
-                duration: Number(window.videoDuration || 0)
+            window.renderFrame = seconds => {
+                if (typeof run !== "undefined") run = false;
+                if (typeof playing !== "undefined") playing = false;
+                t = seconds;
+                draw();
             };
-        });
+        }
+
+        return {
+            seekable,
+            width: canvas.width,
+            height: canvas.height,
+            duration: Number(window.videoDuration || document.querySelector("#meter[type=range]")?.max || 0)
+        };
+    });
+}
+
+async function render(browser, file) {
+    const name = path.parse(file).name;
+
+    const pages = [], errors = [];
+    let source;
+    try {
+        const info = await openPage(browser,file,pages,errors);
 
         if (errors.length) {
             throw Error(errors.join("\n"));
@@ -153,13 +181,28 @@ async function render(browser, file) {
 
         const bgm = findMusic(name);
 
+        const fps = cfg.fps;
+        const lastFrame = count-1;
+        const workers = Number(workerOverride ?? (info.seekable ? cfg.workers : 1) ?? 1);
+        if (!Number.isInteger(workers) || workers < 1 || workers > 8)
+            throw Error("workers 应为 1 到 8");
+        const extra = Math.min(workers,count,lastFrame+1)-1;
+        if (extra > 0) {
+            const results = await Promise.allSettled(Array.from({length:extra},
+                () => openPage(browser,file,pages,errors)));
+            for (const result of results) {
+                if (result.status==="rejected") throw result.reason;
+                const other=result.value;
+                if (other.width!==info.width || other.height!==info.height)
+                    throw Error("并行画布规格不一致");
+            }
+        }
+        source = await transport(pages,info,fps,process.env.HTML2MP4_TRANSPORT);
         const args = [
             "-hide_banner",
             "-loglevel", "error",
             "-y",
-            "-f", "image2pipe",
-            "-framerate", String(cfg.fps),
-            "-vcodec", "png",
+            ...source.args,
             "-i", "pipe:0"
         ];
 
@@ -200,6 +243,7 @@ async function render(browser, file) {
 
         console.log("\n正在渲染：" + file);
         console.log(`${cfg.width}×${cfg.height} ${cfg.fps}FPS`);
+        console.log(source.name+"，并行页面数 " + pages.length);
         console.log(`共${count}帧`);
 
         const ff = spawn(ffmpeg, args, {
@@ -224,23 +268,13 @@ async function render(browser, file) {
         const start = Date.now();
 
         async function* frames() {
-            for (let i = 0; i < count; i++) {
-                const data = await page.evaluate(
-                    async seconds => {
-                        await window.renderFrame(seconds);
-
-                        return window.__canvas
-                            .toDataURL("image/png")
-                            .split(",")[1];
-                    },
-                    i / cfg.fps
-                );
-
+            let i = 0;
+            for await (const image of orderedFrames(pages,count,lastFrame,fps,source.read)) {
                 if (errors.length) {
                     throw Error(errors.join("\n"));
                 }
 
-                yield Buffer.from(data, "base64");
+                yield image;
 
                 if (i % 15 === 0 || i === count - 1) {
                     const elapsed =
@@ -259,6 +293,7 @@ async function render(browser, file) {
                         ` | 剩余${remain}秒    `
                     );
                 }
+                i++;
             }
         }
 
@@ -315,12 +350,13 @@ async function render(browser, file) {
 
         console.log("导出完成：" + target);
     } finally {
-        await page.close();
+        source?.close();
+        await Promise.all(pages.map(p=>p.close()));
     }
 }
 
 async function main() {
-    const target = process.argv.slice(2).find(a=>!a.startsWith('--'));
+    const target = positionals[0];
     const files = fs.readdirSync(animations)
         .filter(f=>!target || f===target)
         .filter(f => /\.html?$/i.test(f))
